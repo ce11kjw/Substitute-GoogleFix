@@ -42,10 +42,17 @@ HyperOS 国行系统上，第三方应用（Telegram 各客户端、国产/国�
 - 注意：严格模式（仅 NagramX）不会放行高德等其它应用；要覆盖高德及全部国产/国际应用请保持默认「全部应用（兼容模式）」。
 - 未在真机抓取高德 CN 版通行密钥流程；可用 `logcat -s SubstituteHook CredentialManager Auth.Api.Credentials | grep -iE "autonavi|amap|allowlist|2844"` 确认是否命中。
 
+## 版本记录
+
+- **v1.2.0**（versionCode 102000）：版本号规范化；包含 DexKit origin 白名单解锁、GMS provider 列表补回、Settings 详情跳转与开关绑定、全应用兼容模式、备份/恢复与自动填充同步、手机管家/系统设置回写拦截。APK 见 GitHub Releases。
+- **v1.1.0**：上游 Substitute 基线版本。
+
+> 约定：此后每次修改并重新打包 APK 都会同时递增 `versionName` 与 `versionCode`。
+
 ## 安装步骤
 
 1. **卸载旧 Substitute**（官方签名与本次 debug 签名不同，不能覆盖安装）。
-2. 安装 `Substitute-GoogleFix-v1.1.0-release.apk`。
+2. 安装 `Substitute-GoogleFix-v1.2.0-release.apk`。
 3. LSPosed 启用 **Substitute**，勾选作用域：
    - 系统框架（`system`）
    - Google Play 服务（`com.google.android.gms`）

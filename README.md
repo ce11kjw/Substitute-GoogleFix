@@ -15,6 +15,12 @@
 
 ---
 
+> **Google 通行密钥修复版（HyperOS / Telegram / 高德等）**
+>
+> - 安装包下载：[Releases · v1.2.0](https://github.com/ce11kjw/Substitute-GoogleFix/releases/latest)
+> - 功能说明、安装步骤与已知限制：[docs/GOOGLE-FIX.md](docs/GOOGLE-FIX.md)
+> - 当前版本：`1.2.0`（versionCode `102000`）
+
 ## 界面预览
 
 <p align="center">
