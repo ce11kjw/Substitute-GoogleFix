@@ -34,7 +34,7 @@
      - Hook `BeginCreateCredentialRequest.getCallingAppInfo` 与
        `BeginGetCredentialRequest.getCallingAppInfo`：当调用包是 Telegram/Nagram 系且带断言 origin 时，
        用本机 Chrome 的 `SigningInfo` 与包名重新构造 `CallingAppInfo`，使 GMS 的受信任调用方白名单放行。
-   - 手机管家（作用域 `com.miui.securitycenter`）：
+   - 手机管家与系统设置（作用域 `com.miui.securitycenter`、`com.android.settings`）：
      - 拦截对 `credential_service` / `credential_service_primary` / `autofill_service` 的小米回写。
 2. **主界面新增「Google 通行密钥修复（HyperOS）」卡片**
    - 一键把 `credential_service_primary` 与 `credential_service` 都写为
@@ -50,6 +50,7 @@
    - 系统框架（`system`）
    - Google Play 服务（`com.google.android.gms`）
    - 手机管家（`com.miui.securitycenter`）
+   - 系统设置（`com.android.settings`）
    
    然后**重启手机**（至少需要重启 system_server，直接重启最稳）。
 4. 打开 Substitute，授予 KernelSU/Shizuku 权限 → 点击「**Google 通行密钥修复（HyperOS）**」→「**写入并校验**」。
@@ -61,9 +62,21 @@
    ```
    预期能看到 `RequestSession hybrid-service hook ready`、`GMS CallingAppInfo origin hook ready`、`spoofing origin caller fork.risin42.nagramx as com.android.chrome`；不再出现 `Remote entry being dropped`、`[28442]`、`[28433]`。
 
+## 已知缺陷 / 待改进
+
+- 只改了 Google 提供者写入，**没有在 App 内保存/一键恢复旧配置**（旧值仅在写入过程中临时回滚）；回滚需手动切回小米。
+- Settings 作用域只做了「阻止小米回写」的保护，没有移植完整的设置页 UI 解锁（第三方开关显示/点击跳转）；HyperOS 设置页里可能仍不显示 Google 的开关。
+- GMS 侧 Hook 依赖 `BeginCreateCredentialRequest` / `BeginGetCredentialRequest` 的 `getCallingAppInfo`，GMS 大版本更新后可能失效；当前仅能靠日志 `spoofing origin caller` 判断是否生效。
+- system_server 侧只 Hook 了 `RequestSession.mHybridService` 与 `IntentFactory` 的 OEM 选择器，未处理 GMS 设置页「无通行密钥应用」的判定逻辑。
+- 未实机验证；Release APK 为 debug 密钥签名，不能覆盖官方版。
+
+## 致谢
+
+Hook 点位与思路参考了 [KeyFill](https://github.com/zrmugua/keyfill)（Apache-2.0）、[HyperPasskey](https://github.com/Howard20181/HyperPasskey) 与 [HyperPasskeyFix](https://github.com/Chenyu550/HyperPasskeyFix) 的公开实现；本项目代码为独立编写。
+
 ## 已知限制与回滚
 
 - 该 APK 在本机完成了编译、打包与静态校验，但**未在手机上实机验证**（当前会话没有连接设备）；若 HyperOS/GMS 后续版本改了内部方法名，LSPosed 日志会显示 `hook unavailable`，需要按新版本适配。
-- GMS 的「伪装成 Chrome」只对包名含 telegram/nagram/nekogram/turrit/cherrygram 等特征且断言了 origin 的客户端生效；官方 Telegram 不使用断言 origin 的路径，不受影响。
+- GMS 的「伪装成 Chrome」只对精确包名 `fork.risin42.nagramx` 且签名证书 SHA-256 为 `1A:05:A2:30:...:4C:45:63` 的 NagramX 生效；其他 Telegram 客户端需在 `SubstituteHook.java` 的 `NAGRAMX_PACKAGE` / `NAGRAMX_CERT_SHA256` 中按同样方式显式添加，不使用模糊匹配。官方 Telegram 不使用断言 origin 的路径，不受影响。
 - 安全提示：伪装受信任浏览器意味着这些 Telegram 第三方客户端可代表 `https://telegram.org` 发起通行密钥请求，请只在自己信任的设备/客户端环境使用。
 - 回滚：在 LSPosed 中停用 Substitute 并重启；在 Substitute 中切回小米或「全部清除」即可恢复原来的提供者。

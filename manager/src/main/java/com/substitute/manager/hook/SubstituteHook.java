@@ -14,7 +14,6 @@ import android.util.Log;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.Arrays;
 import java.util.Locale;
 
 import io.github.libxposed.api.XposedModule;
@@ -43,8 +42,14 @@ public final class SubstituteHook extends XposedModule {
     private static final String TRUSTED_BROWSER_PACKAGE = "com.android.chrome";
 
     private static final String SECURITY_CENTER_PACKAGE = "com.miui.securitycenter";
+    private static final String SETTINGS_PACKAGE = "com.android.settings";
     private static final String MIUI_PASSWORDS_PACKAGE = "com.miui.passwords";
     private static final String MIUI_CONTENT_CATCHER_PACKAGE = "com.miui.contentcatcher";
+
+    /** Telegram fork whose asserted web origin GPM otherwise refuses (not on its privileged allowlist). */
+    private static final String NAGRAMX_PACKAGE = "fork.risin42.nagramx";
+    private static final String NAGRAMX_CERT_SHA256 =
+            "1A:05:A2:30:B7:D3:C4:70:3C:79:A5:BA:F8:72:39:61:12:66:9C:4D:71:64:74:BE:6F:9E:82:47:A5:4C:45:63";
 
     private static final String[] CREDENTIAL_SETTING_KEYS = {
             "credential_service", "credential_service_primary", "autofill_service"
@@ -52,15 +57,14 @@ public final class SubstituteHook extends XposedModule {
 
     private static final String[] TRUSTED_BROWSER_FALLBACKS = {
             "com.android.chrome",
-            "com.android.browser",
             "org.mozilla.firefox",
             "com.microsoft.emmx",
             "com.brave.browser",
-            "com.sec.android.app.sbrowser"
+            "com.sec.android.app.sbrowser",
+            "com.android.browser"
     };
 
     private static volatile TrustedBrowser cachedTrustedBrowser;
-    private static volatile boolean trustedBrowserResolved;
 
     @Override
     public void onModuleLoaded(XposedModuleInterface.ModuleLoadedParam param) {
@@ -98,9 +102,10 @@ public final class SubstituteHook extends XposedModule {
             if (GMS_PACKAGE.equals(packageName)) {
                 hookGmsCallingAppInfo(param.getClassLoader());
                 log(Log.INFO, TAG, "GMS CallingAppInfo origin hook ready");
-            } else if (SECURITY_CENTER_PACKAGE.equals(packageName)) {
-                hookSecurityCenterWrites();
-                log(Log.INFO, TAG, "SecurityCenter credential write guard ready");
+            } else if (SECURITY_CENTER_PACKAGE.equals(packageName)
+                    || SETTINGS_PACKAGE.equals(packageName)) {
+                hookCredentialWriteGuard();
+                log(Log.INFO, TAG, "credential write guard ready for " + packageName);
             }
         } catch (Throwable tr) {
             log(Log.ERROR, TAG, "package hooks failed for " + packageName, tr);
@@ -242,7 +247,7 @@ public final class SubstituteHook extends XposedModule {
                         (android.service.credentials.CallingAppInfo) result;
                 String origin = original.getOrigin();
                 String callingPackage = original.getPackageName();
-                if (TextUtils.isEmpty(origin) || !shouldSpoofCallingApp(callingPackage)) {
+                if (TextUtils.isEmpty(origin) || !shouldSpoofCallingApp(original)) {
                     return result;
                 }
                 TrustedBrowser browser = resolveTrustedBrowser();
@@ -250,10 +255,15 @@ public final class SubstituteHook extends XposedModule {
                     log(Log.WARN, TAG, "no trusted browser available to impersonate");
                     return result;
                 }
-                log(Log.INFO, TAG, "spoofing origin caller " + callingPackage
-                        + " as " + browser.packageName + " (origin=" + origin + ")");
-                return new android.service.credentials.CallingAppInfo(
-                        browser.packageName, browser.signingInfo, origin);
+                try {
+                    log(Log.INFO, TAG, "spoofing origin caller " + callingPackage
+                            + " as " + browser.packageName + " (origin=" + origin + ")");
+                    return new android.service.credentials.CallingAppInfo(
+                            browser.packageName, browser.signingInfo, origin);
+                } catch (Throwable tr) {
+                    log(Log.WARN, TAG, "CallingAppInfo spoof failed: " + tr);
+                    return result;
+                }
             });
             hooked++;
         }
@@ -262,33 +272,57 @@ public final class SubstituteHook extends XposedModule {
         }
     }
 
-    private static boolean shouldSpoofCallingApp(String packageName) {
-        if (packageName == null || TRUSTED_BROWSER_PACKAGE.equals(packageName)) {
+    /**
+     * Only the exact NagramX package signed by the known key is impersonated. Matching by
+     * substring or package name alone would let any app whose package contains "telegram"
+     * borrow Chrome's privileged-caller status and bypass GPM's origin allowlist.
+     */
+    private static boolean shouldSpoofCallingApp(android.service.credentials.CallingAppInfo info) {
+        String packageName = info.getPackageName();
+        if (!NAGRAMX_PACKAGE.equals(packageName)) {
             return false;
         }
-        String lower = packageName.toLowerCase(Locale.ROOT);
-        if (lower.equals("fork.risin42.nagramx")) {
-            return true;
+        String fingerprint = certificateSha256(info.getSigningInfo());
+        if (fingerprint == null) {
+            return false;
         }
-        for (String token : new String[]{
-                "telegram", "nagram", "nekogram", "turrit", "cherrygram",
-                "ayugram", "forkgram", "plusgram", "bgram", "matsuri"
-        }) {
-            if (lower.contains(token)) {
-                return true;
+        return NAGRAMX_CERT_SHA256.equalsIgnoreCase(fingerprint);
+    }
+
+    private static String certificateSha256(SigningInfo signingInfo) {
+        if (signingInfo == null) {
+            return null;
+        }
+        android.content.pm.Signature[] signatures = signingInfo.hasMultipleSigners()
+                ? signingInfo.getApkContentsSigners()
+                : signingInfo.getSigningCertificateHistory();
+        if (signatures == null || signatures.length == 0) {
+            return null;
+        }
+        try {
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest(signatures[0].toByteArray());
+            StringBuilder builder = new StringBuilder(hash.length * 3);
+            for (int i = 0; i < hash.length; i++) {
+                if (i > 0) {
+                    builder.append(':');
+                }
+                builder.append(String.format(Locale.ROOT, "%02X", hash[i] & 0xFF));
             }
+            return builder.toString();
+        } catch (java.security.NoSuchAlgorithmException ignored) {
+            return null;
         }
-        return false;
     }
 
     private TrustedBrowser resolveTrustedBrowser() {
-        if (trustedBrowserResolved) {
-            return cachedTrustedBrowser;
+        TrustedBrowser cached = cachedTrustedBrowser;
+        if (cached != null) {
+            return cached;
         }
         synchronized (SubstituteHook.class) {
-            if (!trustedBrowserResolved) {
+            if (cachedTrustedBrowser == null) {
                 cachedTrustedBrowser = findTrustedBrowser();
-                trustedBrowserResolved = true;
             }
             return cachedTrustedBrowser;
         }
@@ -301,9 +335,7 @@ public final class SubstituteHook extends XposedModule {
         }
         PackageManager pm = context.getPackageManager();
         // Prefer Chrome, then other known browsers, then Xiaomi's built-in browser.
-        String[] candidates = Arrays.copyOf(TRUSTED_BROWSER_FALLBACKS, TRUSTED_BROWSER_FALLBACKS.length + 1);
-        candidates[candidates.length - 1] = "com.android.browser";
-        for (String pkg : candidates) {
+        for (String pkg : TRUSTED_BROWSER_FALLBACKS) {
             try {
                 PackageInfo info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES);
                 if (info.signingInfo != null) {
@@ -347,7 +379,7 @@ public final class SubstituteHook extends XposedModule {
     // SecurityCenter: stop HyperOS from silently rewriting credential settings back to Xiaomi.
     // ---------------------------------------------------------------------------------------
 
-    private void hookSecurityCenterWrites() throws NoSuchMethodException {
+    private void hookCredentialWriteGuard() throws NoSuchMethodException {
         Method putString = Settings.Secure.class.getDeclaredMethod(
                 "putString", android.content.ContentResolver.class, String.class, String.class);
         Method putStringForUser = Settings.Secure.class.getDeclaredMethod(
@@ -376,7 +408,7 @@ public final class SubstituteHook extends XposedModule {
         }
         String value = valueObj instanceof String ? (String) valueObj : "";
         if (value.contains(MIUI_PASSWORDS_PACKAGE) || value.contains(MIUI_CONTENT_CATCHER_PACKAGE)) {
-            log(Log.INFO, TAG, "blocked SecurityCenter reset of " + key);
+            log(Log.INFO, TAG, "blocked credential setting reset of " + key);
             return true;
         }
         return false;

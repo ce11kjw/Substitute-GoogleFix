@@ -123,13 +123,6 @@ object CredentialRepository {
 
     const val GOOGLE_PASSKEY_SERVICE =
         "com.google.android.gms/com.google.android.gms.auth.api.credentials.credman.service.PasswordAndPasskeyService"
-    const val GOOGLE_HYBRID_SERVICE =
-        "com.google.android.gms/com.google.android.gms.auth.api.credentials.credman.service.RemoteService"
-    const val GOOGLE_AUTOFILL_SERVICE =
-        "com.google.android.gms/com.google.android.gms.autofill.service.AutofillService"
-
-    fun isGoogleHybridService(value: String?): Boolean =
-        value != null && value.contains("com.google.android.gms") && value.contains("RemoteService")
 
     fun isXiaomiHybridService(value: String?): Boolean =
         value != null && (value.contains("miui.passwords") || value.contains("com.miui"))
@@ -395,6 +388,18 @@ object CredentialRepository {
     suspend fun applyGooglePasskeyFix(mode: PrivilegeMode): Result<GoogleFixResult> =
         withContext(Dispatchers.IO) {
             AppLogger.log(TAG, "applyGooglePasskeyFix -> $GOOGLE_PASSKEY_SERVICE")
+
+            val installedServices = PrivilegeExecutor.execCommand(
+                mode,
+                "cmd", "package", "query-services", "--brief", "-a",
+                "android.service.credentials.CredentialProviderService"
+            ).getOrElse { return@withContext Result.failure(it) }
+            if (!installedServices.contains("com.google.android.gms")) {
+                return@withContext Result.failure(
+                    IllegalStateException("Google Play services credential provider is not installed")
+                )
+            }
+
             val previousPrimary = PrivilegeExecutor.getSecureSetting(KEY_CREDENTIAL_SERVICE_PRIMARY, mode).getOrNull()
             val previousEnabled = PrivilegeExecutor.getSecureSetting(KEY_CREDENTIAL_SERVICE, mode).getOrNull()
 
@@ -421,14 +426,17 @@ object CredentialRepository {
         }
 
     suspend fun readHybridService(mode: PrivilegeMode): String? = withContext(Dispatchers.IO) {
-        PrivilegeExecutor.execCommand(
+        val lines = PrivilegeExecutor.execCommand(
             mode,
             "cmd", "overlay", "lookup", "android",
             "android:string/config_defaultCredentialManagerHybridService"
         ).getOrNull()
             ?.lineSequence()
             ?.map { it.trim() }
-            ?.firstOrNull { it.isNotEmpty() && !it.startsWith("Error", ignoreCase = true) }
+            ?.filter { it.isNotEmpty() && !it.startsWith("Error", ignoreCase = true) }
+            ?.toList()
+            .orEmpty()
+        lines.firstOrNull { it.contains("/") && it.contains(".") } ?: lines.firstOrNull()
     }
 
     private suspend fun restoreSetting(key: String, value: String?, mode: PrivilegeMode) {
