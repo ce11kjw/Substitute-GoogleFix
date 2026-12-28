@@ -13,12 +13,14 @@ on:
 
 jobs:
   build:
-    name: Build Substitute Debug
+    name: Build Substitute Debug + Release
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup JDK 21
         uses: actions/setup-java@v4
@@ -43,18 +45,41 @@ jobs:
           sdkmanager "build-tools;36.0.0"
           sdkmanager "platforms;android-36"
 
-      - name: Build Substitute Debug APK
-        run: ./gradlew :manager:assembleDebug --stacktrace --no-daemon
+      - name: Read app version
+        id: version
+        run: |
+          VERSION=$(sed -n 's/.*versionName *= *"\(.*\)".*/\1/p' build.gradle | head -1)
+          CODE=$(sed -n 's/.*versionCode *= *\([0-9]*\).*/\1/p' build.gradle | head -1)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "App version: $VERSION ($CODE)"
 
-      - name: Upload Debug APK
+      - name: Build Debug + Release APKs
+        run: ./gradlew :manager:assembleDebug :manager:assembleRelease --stacktrace --no-daemon
+
+      - name: Package CI artifacts
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          mkdir -p ci-artifacts
+          cp "out/apk/substitute-v${VERSION}-release.apk" "ci-artifacts/Substitute-GoogleFix-v${VERSION}-release.apk"
+          cp "manager/build/outputs/apk/debug/substitute-v${VERSION}-debug.apk" "ci-artifacts/Substitute-GoogleFix-v${VERSION}-debug.apk"
+          cd ci-artifacts
+          sha256sum *.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload CI APKs
         uses: actions/upload-artifact@v4
         with:
-          name: substitute-debug-apk
-          path: manager/build/outputs/apk/debug/*.apk
-          retention-days: 7
+          name: substitute-ci-v${{ steps.version.outputs.version }}
+          path: |
+            ci-artifacts/*.apk
+            ci-artifacts/SHA256SUMS.txt
+            out/mapping/*.txt
+          retention-days: 14
 
       - name: Build Summary
         if: always()
         run: |
-          echo "## Substitute Build Summary" >> $GITHUB_STEP_SUMMARY
-          echo "✅ Debug APK build finished" >> $GITHUB_STEP_SUMMARY
+          echo "## Substitute CI" >> $GITHUB_STEP_SUMMARY
+          echo "- Version: \`${{ steps.version.outputs.version }}\` (versionCode \`${{ steps.version.outputs.code }}\`)" >> $GITHUB_STEP_SUMMARY
+          echo "- Debug + Release APKs built on GitHub Actions" >> $GITHUB_STEP_SUMMARY

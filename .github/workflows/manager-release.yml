@@ -8,7 +8,7 @@ on:
 
 jobs:
   build-release:
-    name: Build Substitute Release
+    name: Build Substitute Release (GitHub Actions)
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -16,6 +16,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup JDK 21
         uses: actions/setup-java@v4
@@ -58,22 +60,50 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Build Substitute Release APK
-        run: ./gradlew :manager:assembleRelease --stacktrace --no-daemon
+      - name: Read app version
+        id: version
+        run: |
+          VERSION=$(sed -n 's/.*versionName *= *"\(.*\)".*/\1/p' build.gradle | head -1)
+          CODE=$(sed -n 's/.*versionCode *= *\([0-9]*\).*/\1/p' build.gradle | head -1)
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "App version: $VERSION ($CODE); ref: $GITHUB_REF_NAME"
+          if [[ "$GITHUB_REF_NAME" == v* ]] && [ "$TAG_VERSION" != "$VERSION" ]; then
+            echo "::warning::Tag $GITHUB_REF_NAME does not match versionName $VERSION"
+          fi
 
-      - name: Upload release artifacts
+      - name: Build Release + Debug APKs
+        run: ./gradlew :manager:assembleRelease :manager:assembleDebug --stacktrace --no-daemon
+
+      - name: Package release assets
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          mkdir -p release-assets
+          cp "out/apk/substitute-v${VERSION}-release.apk" "release-assets/Substitute-GoogleFix-v${VERSION}-release.apk"
+          cp "manager/build/outputs/apk/debug/substitute-v${VERSION}-debug.apk" "release-assets/Substitute-GoogleFix-v${VERSION}-debug.apk"
+          cp docs/GOOGLE-FIX.md release-assets/GOOGLE-FIX.md
+          # Source patch relative to the upstream commit this fork started from
+          git diff da2033d28f43e46ba077fd2058a2fb8957628bd9..HEAD > release-assets/substitute-google-fix.patch
+          cd release-assets
+          sha256sum *.apk > SHA256SUMS.txt
+          ls -la
+          cat SHA256SUMS.txt
+
+      - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: substitute-release
+          name: substitute-release-v${{ steps.version.outputs.version }}
           path: |
+            release-assets/*
             out/mapping/*.txt
-            manager/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
-          files: |
-            manager/build/outputs/apk/release/*.apk
+          name: "v${{ steps.version.outputs.version }} · HyperOS Google 通行密钥修复（全应用 / Telegram / 高德等）"
+          body_path: docs/GOOGLE-FIX.md
+          fail_on_unmatched_files: true
+          files: release-assets/*
