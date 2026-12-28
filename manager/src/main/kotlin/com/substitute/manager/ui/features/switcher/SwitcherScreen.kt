@@ -66,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import com.substitute.manager.R
+import com.substitute.manager.SubstituteSettings
 import com.substitute.manager.credential.AccessibilityServiceEntry
 import com.substitute.manager.credential.CredentialRepository
 import com.substitute.manager.credential.ServiceProviderInfo
@@ -140,7 +141,9 @@ private enum class ActiveDialog {
     ACCESSIBILITY_MANAGER,
     UNIFY_PICKER,
     CONFIRM_CLEAR_ALL,
-    CONFIRM_GOOGLE_FIX
+    CONFIRM_GOOGLE_FIX,
+    PASSKEY_COMPAT_MODE,
+    CONFIRM_RESTORE_BACKUP
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -188,6 +191,12 @@ fun SwitcherScreen(
                 stringResource(R.string.accessibility_enabled_list, enabledNames.joinToString("、"))
             }
         }
+    }
+
+    val compatSubtitle = if (uiState.passkeyCompatMode == SubstituteSettings.COMPAT_MODE_STRICT) {
+        stringResource(R.string.compat_mode_strict_subtitle)
+    } else {
+        stringResource(R.string.compat_mode_all_subtitle)
     }
 
     fun requirePrivilegeOrOpen(target: ActiveDialog) {
@@ -279,14 +288,32 @@ fun SwitcherScreen(
                 }
             }
 
-            item(key = "google_fix_group") {
-                GroupedCard {
-                    GroupedActionRow(
-                        icon = Icons.Rounded.Key,
-                        title = stringResource(R.string.google_fix_title),
-                        subtitle = stringResource(R.string.google_fix_subtitle),
-                        onClick = { requirePrivilegeOrOpen(ActiveDialog.CONFIRM_GOOGLE_FIX) }
-                    )
+            if (uiState.googleFixSupported) {
+                item(key = "google_fix_group") {
+                    GroupedCard {
+                        GroupedActionRow(
+                            icon = Icons.Rounded.Key,
+                            title = stringResource(R.string.google_fix_title),
+                            subtitle = stringResource(R.string.google_fix_subtitle),
+                            onClick = { requirePrivilegeOrOpen(ActiveDialog.CONFIRM_GOOGLE_FIX) }
+                        )
+                        GroupedCardDivider()
+                        GroupedActionRow(
+                            icon = Icons.Rounded.VerifiedUser,
+                            title = stringResource(R.string.compat_mode_title),
+                            subtitle = compatSubtitle,
+                            onClick = { activeDialog = ActiveDialog.PASSKEY_COMPAT_MODE }
+                        )
+                        if (uiState.hasCredentialBackup) {
+                            GroupedCardDivider()
+                            GroupedActionRow(
+                                icon = Icons.Rounded.Refresh,
+                                title = stringResource(R.string.google_fix_restore_title),
+                                subtitle = stringResource(R.string.google_fix_restore_subtitle),
+                                onClick = { activeDialog = ActiveDialog.CONFIRM_RESTORE_BACKUP }
+                            )
+                        }
+                    }
                 }
             }
 
@@ -425,6 +452,58 @@ fun SwitcherScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
+        }
+
+        ActiveDialog.PASSKEY_COMPAT_MODE -> {
+            SubstituteDialog(
+                onDismissRequest = { activeDialog = ActiveDialog.NONE },
+                title = stringResource(R.string.compat_mode_title),
+                confirmText = stringResource(R.string.close),
+                onConfirm = { activeDialog = ActiveDialog.NONE }
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    SelectionRow(
+                        title = stringResource(R.string.compat_mode_all),
+                        subtitle = stringResource(R.string.compat_mode_all_desc),
+                        packageName = null,
+                        selected = uiState.passkeyCompatMode != SubstituteSettings.COMPAT_MODE_STRICT,
+                        onClick = {
+                            activeDialog = ActiveDialog.NONE
+                            viewModel.setPasskeyCompatMode(SubstituteSettings.COMPAT_MODE_ALL)
+                        },
+                        fallbackIcon = Icons.Rounded.Key
+                    )
+                    SelectionRow(
+                        title = stringResource(R.string.compat_mode_strict),
+                        subtitle = stringResource(R.string.compat_mode_strict_desc),
+                        packageName = null,
+                        selected = uiState.passkeyCompatMode == SubstituteSettings.COMPAT_MODE_STRICT,
+                        onClick = {
+                            activeDialog = ActiveDialog.NONE
+                            viewModel.setPasskeyCompatMode(SubstituteSettings.COMPAT_MODE_STRICT)
+                        },
+                        fallbackIcon = Icons.Rounded.VerifiedUser
+                    )
+                }
+            }
+        }
+
+        ActiveDialog.CONFIRM_RESTORE_BACKUP -> {
+            SubstituteDialog(
+                onDismissRequest = { activeDialog = ActiveDialog.NONE },
+                title = stringResource(R.string.google_fix_restore_title),
+                confirmText = stringResource(R.string.google_fix_restore_confirm),
+                onConfirm = {
+                    activeDialog = ActiveDialog.NONE
+                    viewModel.restoreCredentialBackup()
+                }
+            ) {
+                Text(
+                    text = stringResource(R.string.google_fix_restore_message),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 

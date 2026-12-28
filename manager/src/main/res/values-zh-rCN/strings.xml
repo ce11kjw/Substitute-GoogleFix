@@ -114,4 +114,18 @@
     <string name="google_fix_done">已写入 Google 通行密钥提供者。框架 hybrid 服务：%1$s</string>
     <string name="google_fix_done_needs_hook">已写入 Google 提供者。HyperOS 的 hybrid 资源仍是 %1$s；请确认已在 LSPosed 启用 Substitute（系统框架、Google Play 服务、手机管家、系统设置）并重启，让运行时 Hook 将其改走 Google RemoteService。</string>
     <string name="google_fix_hybrid_unknown">未知</string>
+    <string name="compat_mode_title">通行密钥兼容模式</string>
+    <string name="compat_mode_all">全部应用（兼容模式）</string>
+    <string name="compat_mode_all_subtitle">全部应用（兼容模式）</string>
+    <string name="compat_mode_all_desc">所有断言了 Web origin 的应用（全部 Telegram 客户端、国产及国际支持通行密钥的应用）都以受信任浏览器调用方身份交给 Google 密码管理工具处理，兼容性最好。</string>
+    <string name="compat_mode_strict">仅 NagramX（严格模式）</string>
+    <string name="compat_mode_strict_subtitle">仅 NagramX（严格模式）</string>
+    <string name="compat_mode_strict_desc">仅允许签名校验通过的 fork.risin42.nagramx 通过 Google 的 origin 白名单校验，其他应用沿用 Google 默认策略。</string>
+    <string name="compat_mode_updated">通行密钥兼容模式：%1$s</string>
+    <string name="google_fix_restore_title">恢复上一次配置</string>
+    <string name="google_fix_restore_subtitle">恢复写入 Google 修复前保存的通行密钥与自动填充提供者</string>
+    <string name="google_fix_restore_confirm">恢复</string>
+    <string name="google_fix_restore_message">确定将 credential_service_primary、credential_service 与 autofill_service 恢复为写入 Google 修复前保存的值吗？</string>
+    <string name="google_fix_restored">已恢复上一次凭据配置</string>
+    <string name="google_fix_no_backup">没有可恢复的备份</string>
 </resources>

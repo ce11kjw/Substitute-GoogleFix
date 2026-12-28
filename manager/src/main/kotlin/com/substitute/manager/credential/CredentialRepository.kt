@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import com.substitute.manager.CredentialBackup
+import com.substitute.manager.SubstituteSettings
 import com.substitute.manager.privilege.PrivilegeExecutor
 import com.substitute.manager.privilege.PrivilegeMode
 import com.substitute.manager.util.AppLogger
@@ -123,6 +125,9 @@ object CredentialRepository {
 
     const val GOOGLE_PASSKEY_SERVICE =
         "com.google.android.gms/com.google.android.gms.auth.api.credentials.credman.service.PasswordAndPasskeyService"
+    const val GOOGLE_AUTOFILL_SERVICE =
+        "com.google.android.gms/com.google.android.gms.autofill.service.AutofillService"
+    const val KEY_PASSKEY_COMPAT_MODE = "substitute_passkey_compat_mode"
 
     fun isXiaomiHybridService(value: String?): Boolean =
         value != null && (value.contains("miui.passwords") || value.contains("com.miui"))
@@ -385,7 +390,7 @@ object CredentialRepository {
      * Also reads back the framework hybrid-service resource so the UI can tell whether the
      * optional HyperOS LSPosed hooks are required to finish the job.
      */
-    suspend fun applyGooglePasskeyFix(mode: PrivilegeMode): Result<GoogleFixResult> =
+    suspend fun applyGooglePasskeyFix(context: Context, mode: PrivilegeMode): Result<GoogleFixResult> =
         withContext(Dispatchers.IO) {
             AppLogger.log(TAG, "applyGooglePasskeyFix -> $GOOGLE_PASSKEY_SERVICE")
 
@@ -402,6 +407,7 @@ object CredentialRepository {
 
             val previousPrimary = PrivilegeExecutor.getSecureSetting(KEY_CREDENTIAL_SERVICE_PRIMARY, mode).getOrNull()
             val previousEnabled = PrivilegeExecutor.getSecureSetting(KEY_CREDENTIAL_SERVICE, mode).getOrNull()
+            val previousAutofill = PrivilegeExecutor.getSecureSetting(KEY_AUTOFILL_SERVICE, mode).getOrNull()
 
             val r1 = PrivilegeExecutor.putSecureSetting(KEY_CREDENTIAL_SERVICE_PRIMARY, GOOGLE_PASSKEY_SERVICE, mode)
             if (r1.isFailure) return@withContext Result.failure(r1.exceptionOrNull() ?: IllegalStateException("write primary failed"))
@@ -412,17 +418,61 @@ object CredentialRepository {
                 return@withContext Result.failure(r2.exceptionOrNull() ?: IllegalStateException("write enabled failed"))
             }
 
+            // Keep Google as the password autofill provider too when its autofill service is present.
+            val autofillServices = PrivilegeExecutor.execCommand(
+                mode,
+                "cmd", "package", "query-services", "--brief", "-a",
+                "android.service.autofill.AutofillService"
+            ).getOrNull().orEmpty()
+            if (autofillServices.contains("com.google.android.gms")) {
+                val r3 = PrivilegeExecutor.putSecureSetting(KEY_AUTOFILL_SERVICE, GOOGLE_AUTOFILL_SERVICE, mode)
+                if (r3.isFailure) {
+                    restoreSetting(KEY_CREDENTIAL_SERVICE_PRIMARY, previousPrimary, mode)
+                    restoreSetting(KEY_CREDENTIAL_SERVICE, previousEnabled, mode)
+                    return@withContext Result.failure(r3.exceptionOrNull() ?: IllegalStateException("write autofill failed"))
+                }
+            }
+
             val primaryReadBack = PrivilegeExecutor.getSecureSetting(KEY_CREDENTIAL_SERVICE_PRIMARY, mode).getOrNull().orEmpty()
             val enabledReadBack = PrivilegeExecutor.getSecureSetting(KEY_CREDENTIAL_SERVICE, mode).getOrNull().orEmpty()
             if (!primaryReadBack.contains(GOOGLE_PASSKEY_SERVICE) || !enabledReadBack.contains(GOOGLE_PASSKEY_SERVICE)) {
                 restoreSetting(KEY_CREDENTIAL_SERVICE_PRIMARY, previousPrimary, mode)
                 restoreSetting(KEY_CREDENTIAL_SERVICE, previousEnabled, mode)
+                restoreSetting(KEY_AUTOFILL_SERVICE, previousAutofill, mode)
                 return@withContext Result.failure(IllegalStateException("read-back mismatch: $primaryReadBack / $enabledReadBack"))
             }
 
+            SubstituteSettings.saveCredentialBackup(previousPrimary, previousEnabled, previousAutofill)
             val hybrid = readHybridService(mode)
             AppLogger.log(TAG, "applyGooglePasskeyFix done; hybridService=$hybrid")
             Result.success(GoogleFixResult(hybridService = hybrid))
+        }
+
+    suspend fun restoreCredentialBackup(backup: CredentialBackup, mode: PrivilegeMode): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            AppLogger.log(TAG, "restoreCredentialBackup -> primary=${backup.primary}, enabled=${backup.enabled}, autofill=${backup.autofill}")
+            restoreSetting(KEY_CREDENTIAL_SERVICE_PRIMARY, backup.primary, mode)
+            restoreSetting(KEY_CREDENTIAL_SERVICE, backup.enabled, mode)
+            restoreSetting(KEY_AUTOFILL_SERVICE, backup.autofill, mode)
+            val readBack = PrivilegeExecutor.getSecureSetting(KEY_CREDENTIAL_SERVICE_PRIMARY, mode).getOrNull()
+            if ((backup.primary ?: "").isNotBlank() && readBack != backup.primary) {
+                return@withContext Result.failure(IllegalStateException("restore read-back mismatch: $readBack"))
+            }
+            Result.success(Unit)
+        }
+
+    suspend fun setPasskeyCompatMode(mode: String, privilegeMode: PrivilegeMode): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val normalized = if (mode == SubstituteSettings.COMPAT_MODE_STRICT) {
+                SubstituteSettings.COMPAT_MODE_STRICT
+            } else {
+                SubstituteSettings.COMPAT_MODE_ALL
+            }
+            val result = PrivilegeExecutor.putSecureSetting(KEY_PASSKEY_COMPAT_MODE, normalized, privilegeMode)
+            if (result.isSuccess) {
+                SubstituteSettings.setPasskeyCompatMode(normalized)
+            }
+            result
         }
 
     suspend fun readHybridService(mode: PrivilegeMode): String? = withContext(Dispatchers.IO) {

@@ -114,4 +114,18 @@
     <string name="google_fix_done">Google passkey provider written. Hybrid service: %1$s</string>
     <string name="google_fix_done_needs_hook">Google provider written. HyperOS still reports hybrid resource %1$s; make sure Substitute is enabled in LSPosed (System Framework, Google Play services, Security Center, Settings) and reboot so the runtime hook routes it to Google RemoteService.</string>
     <string name="google_fix_hybrid_unknown">unknown</string>
+    <string name="compat_mode_title">Passkey compatibility mode</string>
+    <string name="compat_mode_all">All apps (compatibility)</string>
+    <string name="compat_mode_all_subtitle">All apps (compatibility)</string>
+    <string name="compat_mode_all_desc">Every app that asserts a web origin (all Telegram clients, domestic and international passkey apps) is presented to Google Password Manager as a trusted browser caller. Maximum compatibility.</string>
+    <string name="compat_mode_strict">NagramX only (strict)</string>
+    <string name="compat_mode_strict_subtitle">NagramX only (strict)</string>
+    <string name="compat_mode_strict_desc">Only fork.risin42.nagramx with the verified signing certificate is allowed to pass Google origin allowlist check. Other apps keep Google default policy.</string>
+    <string name="compat_mode_updated">Passkey compatibility mode: %1$s</string>
+    <string name="google_fix_restore_title">Restore previous configuration</string>
+    <string name="google_fix_restore_subtitle">Restore passkey and autofill providers saved before applying the Google fix</string>
+    <string name="google_fix_restore_confirm">Restore</string>
+    <string name="google_fix_restore_message">Restore credential_service_primary, credential_service and autofill_service to the values saved before the Google fix was applied?</string>
+    <string name="google_fix_restored">Previous credential configuration restored</string>
+    <string name="google_fix_no_backup">No saved configuration to restore</string>
 </resources>

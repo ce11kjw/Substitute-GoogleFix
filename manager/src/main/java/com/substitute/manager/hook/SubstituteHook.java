@@ -1,12 +1,16 @@
 package com.substitute.manager.hook;
 
+import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.content.pm.SigningInfo;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Log;
@@ -14,6 +18,9 @@ import android.util.Log;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 
 import io.github.libxposed.api.XposedModule;
@@ -51,6 +58,12 @@ public final class SubstituteHook extends XposedModule {
     private static final String NAGRAMX_CERT_SHA256 =
             "1A:05:A2:30:B7:D3:C4:70:3C:79:A5:BA:F8:72:39:61:12:66:9C:4D:71:64:74:BE:6F:9E:82:47:A5:4C:45:63";
 
+    /** Secure setting shared with the app: "all" (default) or "strict". */
+    static final String KEY_COMPAT_MODE = "substitute_passkey_compat_mode";
+    static final String COMPAT_MODE_ALL = "all";
+    static final String COMPAT_MODE_STRICT = "strict";
+    private static final int PROVIDER_FILTER_USER_PROVIDERS_ONLY = 2;
+
     private static final String[] CREDENTIAL_SETTING_KEYS = {
             "credential_service", "credential_service_primary", "autofill_service"
     };
@@ -65,6 +78,8 @@ public final class SubstituteHook extends XposedModule {
     };
 
     private static volatile TrustedBrowser cachedTrustedBrowser;
+    private static volatile String cachedCompatMode;
+    private static volatile long cachedCompatModeAt;
 
     @Override
     public void onModuleLoaded(XposedModuleInterface.ModuleLoadedParam param) {
@@ -102,8 +117,11 @@ public final class SubstituteHook extends XposedModule {
             if (GMS_PACKAGE.equals(packageName)) {
                 hookGmsCallingAppInfo(param.getClassLoader());
                 log(Log.INFO, TAG, "GMS CallingAppInfo origin hook ready");
-            } else if (SECURITY_CENTER_PACKAGE.equals(packageName)
-                    || SETTINGS_PACKAGE.equals(packageName)) {
+            } else if (SETTINGS_PACKAGE.equals(packageName)) {
+                hookCredentialWriteGuard();
+                log(Log.INFO, TAG, "credential write guard ready for " + packageName);
+                hookSettingsHooks(param.getClassLoader());
+            } else if (SECURITY_CENTER_PACKAGE.equals(packageName)) {
                 hookCredentialWriteGuard();
                 log(Log.INFO, TAG, "credential write guard ready for " + packageName);
             }
@@ -247,12 +265,15 @@ public final class SubstituteHook extends XposedModule {
                         (android.service.credentials.CallingAppInfo) result;
                 String origin = original.getOrigin();
                 String callingPackage = original.getPackageName();
-                if (TextUtils.isEmpty(origin) || !shouldSpoofCallingApp(original)) {
+                if (TextUtils.isEmpty(origin)) {
                     return result;
                 }
                 TrustedBrowser browser = resolveTrustedBrowser();
                 if (browser == null) {
                     log(Log.WARN, TAG, "no trusted browser available to impersonate");
+                    return result;
+                }
+                if (!shouldSpoofCallingApp(original, browser)) {
                     return result;
                 }
                 try {
@@ -273,20 +294,48 @@ public final class SubstituteHook extends XposedModule {
     }
 
     /**
-     * Only the exact NagramX package signed by the known key is impersonated. Matching by
-     * substring or package name alone would let any app whose package contains "telegram"
-     * borrow Chrome's privileged-caller status and bypass GPM's origin allowlist.
+     * Compatibility mode ("all", default) lets every app that asserts a web origin be
+     * presented as the trusted browser, so all Telegram clients and any domestic or
+     * international Credential Manager app can use Google Password Manager. Strict mode
+     * limits this to the exact NagramX package with the known signing certificate.
      */
-    private static boolean shouldSpoofCallingApp(android.service.credentials.CallingAppInfo info) {
+    private static boolean shouldSpoofCallingApp(
+            android.service.credentials.CallingAppInfo info, TrustedBrowser browser) {
         String packageName = info.getPackageName();
-        if (!NAGRAMX_PACKAGE.equals(packageName)) {
+        if (packageName == null || packageName.equals(browser.packageName)) {
             return false;
         }
-        String fingerprint = certificateSha256(info.getSigningInfo());
-        if (fingerprint == null) {
-            return false;
+        if (COMPAT_MODE_STRICT.equals(compatMode())) {
+            if (!NAGRAMX_PACKAGE.equals(packageName)) {
+                return false;
+            }
+            String fingerprint = certificateSha256(info.getSigningInfo());
+            return NAGRAMX_CERT_SHA256.equalsIgnoreCase(fingerprint);
         }
-        return NAGRAMX_CERT_SHA256.equalsIgnoreCase(fingerprint);
+        return true;
+    }
+
+    private static String compatMode() {
+        long now = SystemClock.elapsedRealtime();
+        String cached = cachedCompatMode;
+        if (cached != null && now - cachedCompatModeAt < 2000L) {
+            return cached;
+        }
+        String mode = COMPAT_MODE_ALL;
+        try {
+            Context context = currentContext();
+            if (context != null) {
+                String value = Settings.Secure.getString(
+                        context.getContentResolver(), KEY_COMPAT_MODE);
+                if (COMPAT_MODE_STRICT.equals(value)) {
+                    mode = COMPAT_MODE_STRICT;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        cachedCompatMode = mode;
+        cachedCompatModeAt = now;
+        return mode;
     }
 
     private static String certificateSha256(SigningInfo signingInfo) {
@@ -373,6 +422,160 @@ public final class SubstituteHook extends XposedModule {
         } catch (Throwable ignored) {
         }
         return null;
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Settings: restore third-party credential provider visibility and selection on HyperOS.
+    // Settings hooks adapted from KeyFill (https://github.com/zrmugua/keyfill, Apache-2.0).
+    // ---------------------------------------------------------------------------------------
+
+    private void hookSettingsHooks(ClassLoader loader) {
+        try {
+            hookCombinedProviderFilter(loader);
+            log(Log.INFO, TAG, "Settings credential provider filter hook ready");
+        } catch (Throwable tr) {
+            log(Log.WARN, TAG, "Settings filter hook unavailable: " + tr);
+        }
+        try {
+            hookDefaultCombinedPicker(loader);
+            log(Log.INFO, TAG, "Settings default picker hook ready");
+        } catch (Throwable tr) {
+            log(Log.WARN, TAG, "Settings picker hook unavailable: " + tr);
+        }
+    }
+
+    private void hookCombinedProviderFilter(ClassLoader loader) throws ReflectiveOperationException {
+        Class<?> controllerClass = Class.forName(
+                "com.android.settings.applications.credentials.DefaultCombinedPreferenceController",
+                false, loader);
+        Class<?> credManClass = Class.forName("android.credentials.CredentialManager", false, loader);
+        Method target = controllerClass.getDeclaredMethod("getCombinedProviderInfos", credManClass, int.class);
+        Method getServices = credManClass.getMethod("getCredentialProviderServices", int.class, int.class);
+        target.setAccessible(true);
+        deoptimizeQuietly(target);
+        deoptimizeByName(loader,
+                "com.android.settings.applications.credentials.DefaultCombinedPreferenceController", "getAllProviders");
+        deoptimizeByName(loader,
+                "com.android.settings.applications.credentials.DefaultCombinedPicker", "getAllProviders");
+        deoptimizeByName(loader,
+                "com.android.settings.applications.credentials.CredentialManagerPreferenceController", "update");
+        deoptimizeByName(loader,
+                "com.android.settings.applications.credentials.CredentialManagerPreferenceController", "updateFromExternal");
+        hook(target).intercept(chain -> {
+            Object credMan = chain.getArg(0);
+            Object userIdObj = chain.getArg(1);
+            if (credMan != null && userIdObj instanceof Integer) {
+                try {
+                    Object list = getServices.invoke(credMan, userIdObj, PROVIDER_FILTER_USER_PROVIDERS_ONLY);
+                    if (list instanceof List) {
+                        return list;
+                    }
+                } catch (ReflectiveOperationException | RuntimeException ignored) {
+                    // Fall back to original implementation if framework method differs.
+                }
+            }
+            return chain.proceed();
+        });
+    }
+
+    private void hookDefaultCombinedPicker(ClassLoader loader) throws ReflectiveOperationException {
+        Class<?> pickerClass = Class.forName(
+                "com.android.settings.applications.credentials.DefaultCombinedPicker", false, loader);
+        Class<?> combinedInfoClass = Class.forName(
+                "com.android.settings.applications.credentials.CombinedProviderInfo", false, loader);
+        Method setDefaultKey = pickerClass.getDeclaredMethod("setDefaultKey", String.class);
+        Method getUser = findMethodInHierarchy(pickerClass, "getUser");
+        Method getAllProviders = findMethodInHierarchy(pickerClass, "getAllProviders", int.class);
+        Method setProviders = findMethodInHierarchy(pickerClass, "setProviders", String.class, List.class);
+        Method getActivity = findMethodInHierarchy(pickerClass, "getActivity");
+        if (getUser == null || getAllProviders == null || setProviders == null) {
+            throw new NoSuchMethodException("DefaultCombinedPicker helper methods not found");
+        }
+        Method getAppInfo = combinedInfoClass.getMethod("getApplicationInfo");
+        Method getCredInfos = combinedInfoClass.getMethod("getCredentialProviderInfos");
+        Method getAutofillInfo = combinedInfoClass.getMethod("getAutofillServiceInfo");
+        Method getCredServiceInfo = Class.forName("android.credentials.CredentialProviderInfo", false, loader)
+                .getMethod("getServiceInfo");
+        Method getAutofillServiceInfo = Class.forName("android.service.autofill.AutofillServiceInfo", false, loader)
+                .getMethod("getServiceInfo");
+
+        setDefaultKey.setAccessible(true);
+        getUser.setAccessible(true);
+        getAllProviders.setAccessible(true);
+        setProviders.setAccessible(true);
+        deoptimizeQuietly(setDefaultKey);
+
+        hook(setDefaultKey).intercept(chain -> {
+            Object picker = chain.getThisObject();
+            String key = chain.getArg(0) instanceof String ? (String) chain.getArg(0) : null;
+            if (picker == null) {
+                return chain.proceed();
+            }
+            try {
+                int userId = (Integer) getUser.invoke(picker);
+                Object providersObj = getAllProviders.invoke(picker, userId);
+                if (!(providersObj instanceof List)) {
+                    return chain.proceed();
+                }
+                List<?> providers = (List<?>) providersObj;
+                Object matched = null;
+                for (Object item : providers) {
+                    if (item == null) {
+                        continue;
+                    }
+                    Object appInfo = getAppInfo.invoke(item);
+                    if (appInfo instanceof ApplicationInfo
+                            && ((ApplicationInfo) appInfo).packageName != null
+                            && ((ApplicationInfo) appInfo).packageName.equals(key)) {
+                        matched = item;
+                        break;
+                    }
+                }
+                if (matched == null) {
+                    setProviders.invoke(picker, null, Collections.emptyList());
+                } else {
+                    List<String> credComponents = new ArrayList<>();
+                    Object credListObj = getCredInfos.invoke(matched);
+                    if (credListObj instanceof List) {
+                        for (Object credInfo : (List<?>) credListObj) {
+                            if (credInfo == null) {
+                                continue;
+                            }
+                            Object si = getCredServiceInfo.invoke(credInfo);
+                            if (si instanceof ServiceInfo) {
+                                credComponents.add(flattenServiceComponent((ServiceInfo) si));
+                            }
+                        }
+                    }
+                    String autofillComponent = null;
+                    Object afObj = getAutofillInfo.invoke(matched);
+                    if (afObj != null) {
+                        Object si = getAutofillServiceInfo.invoke(afObj);
+                        if (si instanceof ServiceInfo) {
+                            autofillComponent = flattenServiceComponent((ServiceInfo) si);
+                        }
+                    }
+                    setProviders.invoke(picker, autofillComponent, credComponents);
+                }
+                if (getActivity != null) {
+                    Object activityObj = getActivity.invoke(picker);
+                    if (activityObj instanceof Activity) {
+                        Activity activity = (Activity) activityObj;
+                        Intent intent = activity.getIntent();
+                        String requestedPkg = intent == null ? null : intent.getStringExtra("package_name");
+                        if (requestedPkg != null) {
+                            activity.setResult(key != null && key.startsWith(requestedPkg)
+                                    ? Activity.RESULT_OK : Activity.RESULT_CANCELED);
+                            activity.finish();
+                        }
+                    }
+                }
+                return true;
+            } catch (ReflectiveOperationException | RuntimeException failure) {
+                log(Log.WARN, TAG, "setDefaultKey fallback to original: " + failure);
+                return chain.proceed();
+            }
+        });
     }
 
     // ---------------------------------------------------------------------------------------
@@ -481,6 +684,24 @@ public final class SubstituteHook extends XposedModule {
             return false;
         }
         return manifestEnabled;
+    }
+
+    private static String flattenServiceComponent(ServiceInfo serviceInfo) {
+        return new ComponentName(serviceInfo.packageName, serviceInfo.name).flattenToString();
+    }
+
+    private static Method findMethodInHierarchy(Class<?> type, String name, Class<?>... params) {
+        Class<?> current = type;
+        while (current != null && current != Object.class) {
+            try {
+                Method method = current.getDeclaredMethod(name, params);
+                method.setAccessible(true);
+                return method;
+            } catch (NoSuchMethodException ignored) {
+                current = current.getSuperclass();
+            }
+        }
+        return null;
     }
 
     private static Object findEnumConstant(Class<?> enumClass, String name) {

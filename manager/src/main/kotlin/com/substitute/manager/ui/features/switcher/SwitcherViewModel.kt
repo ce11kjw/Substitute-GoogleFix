@@ -1,9 +1,11 @@
 package com.substitute.manager.ui.features.switcher
 
 import android.app.Application
+import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.substitute.manager.R
+import com.substitute.manager.SubstituteSettings
 import com.substitute.manager.credential.AccessibilityServiceEntry
 import com.substitute.manager.credential.CredentialRepository
 import com.substitute.manager.credential.CredentialSnapshot
@@ -38,13 +40,23 @@ data class SwitcherUiState(
         passkeyProviders = emptyList(),
         passwordProviders = emptyList()
     ),
-    val message: String? = null
+    val message: String? = null,
+    val passkeyCompatMode: String = SubstituteSettings.COMPAT_MODE_ALL,
+    val hasCredentialBackup: Boolean = false,
+    val googleFixSupported: Boolean = true
 )
 
 class SwitcherViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val googleFixSupported: Boolean = isGoogleFixSupported(application)
+
     private val _uiState = MutableStateFlow(
-        SwitcherUiState(privilegeMode = ThemePreferences.privilegeMode.value)
+        SwitcherUiState(
+            privilegeMode = ThemePreferences.privilegeMode.value,
+            passkeyCompatMode = SubstituteSettings.getPasskeyCompatMode(),
+            hasCredentialBackup = SubstituteSettings.getCredentialBackup() != null,
+            googleFixSupported = googleFixSupported
+        )
     )
     val uiState: StateFlow<SwitcherUiState> = _uiState.asStateFlow()
 
@@ -67,7 +79,14 @@ class SwitcherViewModel(application: Application) : AndroidViewModel(application
         val mode = ThemePreferences.privilegeMode.value
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, privilegeMode = mode) }
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    privilegeMode = mode,
+                    passkeyCompatMode = SubstituteSettings.getPasskeyCompatMode(),
+                    hasCredentialBackup = SubstituteSettings.getCredentialBackup() != null
+                )
+            }
 
             val status = PrivilegeExecutor.checkStatus(mode, forceRetryRoot = force)
             AppLogger.log("SwitcherVM", "refresh status=$status mode=$mode force=$force")
@@ -185,7 +204,7 @@ class SwitcherViewModel(application: Application) : AndroidViewModel(application
     fun applyGooglePasskeyFix() {
         val context = getApplication<Application>()
         launchWrite { mode ->
-            val result = CredentialRepository.applyGooglePasskeyFix(mode)
+            val result = CredentialRepository.applyGooglePasskeyFix(context, mode)
             val hybrid = result.getOrNull()?.hybridService
             val msg = when {
                 result.isFailure -> context.getString(
@@ -202,6 +221,45 @@ class SwitcherViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             result.map { Unit } to msg
+        }
+    }
+
+    fun restoreCredentialBackup() {
+        val context = getApplication<Application>()
+        val backup = SubstituteSettings.getCredentialBackup()
+        if (backup == null) {
+            _uiState.update { it.copy(message = context.getString(R.string.google_fix_no_backup)) }
+            return
+        }
+        launchWrite { mode ->
+            val result = CredentialRepository.restoreCredentialBackup(backup, mode)
+            if (result.isSuccess) {
+                SubstituteSettings.clearCredentialBackup()
+            }
+            val msg = if (result.isSuccess) {
+                context.getString(R.string.google_fix_restored)
+            } else {
+                context.getString(R.string.operation_failed, result.exceptionOrNull()?.localizedMessage ?: "")
+            }
+            result to msg
+        }
+    }
+
+    fun setPasskeyCompatMode(mode: String) {
+        val context = getApplication<Application>()
+        launchWrite { privilegeMode ->
+            val result = CredentialRepository.setPasskeyCompatMode(mode, privilegeMode)
+            val label = if (mode == SubstituteSettings.COMPAT_MODE_STRICT) {
+                context.getString(R.string.compat_mode_strict)
+            } else {
+                context.getString(R.string.compat_mode_all)
+            }
+            val msg = if (result.isSuccess) {
+                context.getString(R.string.compat_mode_updated, label)
+            } else {
+                context.getString(R.string.operation_failed, result.exceptionOrNull()?.localizedMessage ?: "")
+            }
+            result to msg
         }
     }
 
@@ -259,7 +317,9 @@ class SwitcherViewModel(application: Application) : AndroidViewModel(application
                 it.copy(
                     isLoading = false,
                     snapshot = snapshot ?: it.snapshot,
-                    message = successMsg
+                    message = successMsg,
+                    passkeyCompatMode = SubstituteSettings.getPasskeyCompatMode(),
+                    hasCredentialBackup = SubstituteSettings.getCredentialBackup() != null
                 )
             }
         } else {
@@ -271,5 +331,16 @@ class SwitcherViewModel(application: Application) : AndroidViewModel(application
                 )
             }
         }
+    }
+
+    private fun isGoogleFixSupported(context: Application): Boolean {
+        if (Build.VERSION.SDK_INT < 34) return false
+        val maker = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase()
+        val isXiaomi = maker.contains("xiaomi") || maker.contains("redmi") || maker.contains("poco")
+        if (!isXiaomi) return false
+        return runCatching {
+            context.packageManager.getPackageInfo("com.google.android.gms", 0)
+            true
+        }.getOrDefault(false)
     }
 }
