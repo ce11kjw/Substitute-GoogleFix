@@ -34,6 +34,14 @@ HyperOS 国行系统上，第三方应用（Telegram 各客户端、国产/国�
   - `com.android.settings`：Hook `DefaultCombinedPreferenceController.getCombinedProviderInfos`、`DefaultCombinedPicker.setDefaultKey`、`OnCombiPreferenceClickListener.onLeftSideClicked` 与 `CombiPreference.onBindViewHolder`，恢复第三方提供者显示、选择、详情跳转与开关绑定（Settings Hook 适配自 KeyFill，Apache-2.0）。
 - **主界面入口**：仅在小米/Redmi/POCO 且装有 GMS 的 Android 14+ 设备显示「Google 通行密钥修复（HyperOS）」分组。
 
+## 国产应用示例：高德地图（com.autonavi.minimap）
+
+- 高德地图支持通行密钥登录；社区反馈在 HyperOS 上把凭据提供者切到第三方（Google / Bitwarden 等）后即可用通行密钥登录高德。
+- 对 AMap Global 17.06.7.2002 APK 的静态检查：内置 androidx.credentials 与 Google 账号桥接（`com.autonavi.minimap/account/sdk/third/model/google/GoogleIdGooglePlayImpl` 调用 `CredentialManagerImpl.getCredentialAsync` / `clearCredentialStateAsync`），全局版未带中文通行密钥 UI 与 `CREDENTIAL_MANAGER_SET_ORIGIN` 权限；国内版实现路径以系统 Credential Manager 为准。
+- 域名侧：`m.amap.com/.well-known/assetlinks.json` 仅声明 `handle_all_urls`（无 `get_login_creds`），`amap.com` / `autonavi.com` 不提供 assetlinks.json。因此高德这类应用若使用断言 Web origin 或 WebView WebAuthn，正好依赖本模块的「全部应用（兼容模式）」+ DexKit origin 白名单解锁；不需要单独加包名白名单。
+- 注意：严格模式（仅 NagramX）不会放行高德等其它应用；要覆盖高德及全部国产/国际应用请保持默认「全部应用（兼容模式）」。
+- 未在真机抓取高德 CN 版通行密钥流程；可用 `logcat -s SubstituteHook CredentialManager Auth.Api.Credentials | grep -iE "autonavi|amap|allowlist|2844"` 确认是否命中。
+
 ## 安装步骤
 
 1. **卸载旧 Substitute**（官方签名与本次 debug 签名不同，不能覆盖安装）。
