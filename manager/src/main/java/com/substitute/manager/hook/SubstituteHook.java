@@ -14,6 +14,8 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Log;
+import android.view.View;
+import android.widget.CompoundButton;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -46,6 +48,8 @@ public final class SubstituteHook extends XposedModule {
             "com.google.android.gms/.auth.api.credentials.credman.service.RemoteService";
     private static final String GMS_CHOOSER_COMPONENT =
             "com.google.android.gms/.identitycredentials.ui.CredentialChooserActivity";
+    private static final String GMS_PASSKEY_SERVICE =
+            "com.google.android.gms/com.google.android.gms.auth.api.credentials.credman.service.PasswordAndPasskeyService";
     private static final String TRUSTED_BROWSER_PACKAGE = "com.android.chrome";
 
     private static final String SECURITY_CENTER_PACKAGE = "com.miui.securitycenter";
@@ -81,9 +85,12 @@ public final class SubstituteHook extends XposedModule {
     private static volatile String cachedCompatMode;
     private static volatile long cachedCompatModeAt;
 
+    private String processName = "";
+
     @Override
     public void onModuleLoaded(XposedModuleInterface.ModuleLoadedParam param) {
-        log(Log.INFO, TAG, "loaded in process " + param.getProcessName());
+        processName = param.getProcessName();
+        log(Log.INFO, TAG, "loaded in process " + processName);
     }
 
     @Override
@@ -105,6 +112,12 @@ public final class SubstituteHook extends XposedModule {
         } catch (Throwable tr) {
             log(Log.ERROR, TAG, "IntentFactory hook unavailable", tr);
         }
+        try {
+            hookCredentialProviderList(loader);
+            log(Log.INFO, TAG, "CredentialProviderInfoFactory guard hook ready");
+        } catch (Throwable tr) {
+            log(Log.WARN, TAG, "CredentialProviderInfoFactory guard unavailable", tr);
+        }
     }
 
     @Override
@@ -115,8 +128,19 @@ public final class SubstituteHook extends XposedModule {
         String packageName = param.getPackageName();
         try {
             if (GMS_PACKAGE.equals(packageName)) {
-                hookGmsCallingAppInfo(param.getClassLoader());
-                log(Log.INFO, TAG, "GMS CallingAppInfo origin hook ready");
+                ClassLoader loader = param.getClassLoader();
+                boolean unlockInstalled = false;
+                if (GMS_PACKAGE.equals(processName)) {
+                    String apkPath = gmsBaseApkPath();
+                    if (apkPath != null) {
+                        unlockInstalled = GmsOriginUnlock.INSTANCE.install(this, loader, apkPath);
+                    } else {
+                        log(Log.WARN, TAG, "GMS base APK path unavailable, using impersonation fallback");
+                    }
+                }
+                hookGmsCallingAppInfo(loader);
+                log(Log.INFO, TAG, "GMS CallingAppInfo origin hook ready (dexkitUnlock="
+                        + unlockInstalled + ", process=" + processName + ")");
             } else if (SETTINGS_PACKAGE.equals(packageName)) {
                 hookCredentialWriteGuard();
                 log(Log.INFO, TAG, "credential write guard ready for " + packageName);
@@ -230,6 +254,70 @@ public final class SubstituteHook extends XposedModule {
         }
     }
 
+    /**
+     * Defensive guard: if HyperOS filters the GMS passkey provider out of the provider list
+     * returned to Settings / Google Password Manager, append it back when it is enabled in
+     * Settings.Secure.credential_service.
+     */
+    private void hookCredentialProviderList(ClassLoader loader) throws ReflectiveOperationException {
+        Class<?> factory = Class.forName(
+                "android.service.credentials.CredentialProviderInfoFactory", false, loader);
+        Class<?> infoClass = Class.forName("android.credentials.CredentialProviderInfo", false, loader);
+        Method target = factory.getDeclaredMethod("getCredentialProviderServices",
+                Context.class, int.class, int.class, java.util.Set.class, java.util.Set.class);
+        Method create = factory.getMethod("create",
+                Context.class, ComponentName.class, int.class, boolean.class, boolean.class);
+        Method getServiceInfo = infoClass.getMethod("getServiceInfo");
+        target.setAccessible(true);
+        deoptimizeQuietly(target);
+        ComponentName gmsComponent = ComponentName.unflattenFromString(GMS_PASSKEY_SERVICE);
+        hook(target).intercept(chain -> {
+            Object result = chain.proceed();
+            if (!(result instanceof List) || gmsComponent == null) {
+                return result;
+            }
+            List<?> original = (List<?>) result;
+            for (Object info : original) {
+                if (info == null) continue;
+                try {
+                    Object serviceInfo = getServiceInfo.invoke(info);
+                    if (serviceInfo instanceof ServiceInfo
+                            && GMS_PACKAGE.equals(((ServiceInfo) serviceInfo).packageName)) {
+                        return result;
+                    }
+                } catch (ReflectiveOperationException | RuntimeException ignored) {
+                }
+            }
+            Object ctxObj = chain.getArg(0);
+            Object userIdObj = chain.getArg(1);
+            Object enabledObj = chain.getArg(3);
+            Object primaryObj = chain.getArg(4);
+            if (!(ctxObj instanceof Context) || !(userIdObj instanceof Integer)
+                    || !(enabledObj instanceof java.util.Set)) {
+                return result;
+            }
+            java.util.Set<?> enabled = (java.util.Set<?>) enabledObj;
+            if (!enabled.contains(gmsComponent)) {
+                return result;
+            }
+            try {
+                boolean isPrimary = primaryObj instanceof java.util.Set
+                        && ((java.util.Set<?>) primaryObj).contains(gmsComponent);
+                Object extra = create.invoke(null, ctxObj, gmsComponent,
+                        userIdObj, false, isPrimary);
+                if (extra != null) {
+                    List<Object> copy = new ArrayList<>(original.size() + 1);
+                    copy.addAll(original);
+                    copy.add(extra);
+                    log(Log.INFO, TAG, "re-appended filtered GMS passkey provider to provider list");
+                    return copy;
+                }
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+            }
+            return result;
+        });
+    }
+
     // ---------------------------------------------------------------------------------------
     // GMS: Telegram forks assert https://telegram.org as WebAuthn origin, which GPM rejects
     // unless the calling package is on the privileged caller allowlist. Present those calls
@@ -263,6 +351,9 @@ public final class SubstituteHook extends XposedModule {
                 }
                 android.service.credentials.CallingAppInfo original =
                         (android.service.credentials.CallingAppInfo) result;
+                if (GmsOriginUnlock.INSTANCE.isInstalled()) {
+                    return result;
+                }
                 String origin = original.getOrigin();
                 String callingPackage = original.getPackageName();
                 if (TextUtils.isEmpty(origin)) {
@@ -305,12 +396,19 @@ public final class SubstituteHook extends XposedModule {
         if (packageName == null || packageName.equals(browser.packageName)) {
             return false;
         }
+        return isOriginAllowed(packageName, info.getSigningInfo());
+    }
+
+    /** Shared policy used by both the DexKit origin unlock and the impersonation fallback. */
+    static boolean isOriginAllowed(String packageName, SigningInfo signingInfo) {
+        if (packageName == null) {
+            return false;
+        }
         if (COMPAT_MODE_STRICT.equals(compatMode())) {
             if (!NAGRAMX_PACKAGE.equals(packageName)) {
                 return false;
             }
-            String fingerprint = certificateSha256(info.getSigningInfo());
-            return NAGRAMX_CERT_SHA256.equalsIgnoreCase(fingerprint);
+            return NAGRAMX_CERT_SHA256.equalsIgnoreCase(certificateSha256(signingInfo));
         }
         return true;
     }
@@ -399,6 +497,18 @@ public final class SubstituteHook extends XposedModule {
         return null;
     }
 
+    private static String gmsBaseApkPath() {
+        try {
+            Context context = currentContext();
+            if (context != null) {
+                return context.getPackageManager()
+                        .getApplicationInfo(GMS_PACKAGE, 0).sourceDir;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
     private static Context currentContext() {
         try {
             Class<?> activityThread = Class.forName("android.app.ActivityThread");
@@ -441,6 +551,18 @@ public final class SubstituteHook extends XposedModule {
             log(Log.INFO, TAG, "Settings default picker hook ready");
         } catch (Throwable tr) {
             log(Log.WARN, TAG, "Settings picker hook unavailable: " + tr);
+        }
+        try {
+            hookProviderSettingsClick(loader);
+            log(Log.INFO, TAG, "Settings provider details click hook ready");
+        } catch (Throwable tr) {
+            log(Log.WARN, TAG, "Settings provider click hook unavailable: " + tr);
+        }
+        try {
+            hookCombiPreferenceSwitchFallback(loader);
+            log(Log.INFO, TAG, "Settings switch fallback hook ready");
+        } catch (Throwable tr) {
+            log(Log.WARN, TAG, "Settings switch fallback unavailable: " + tr);
         }
     }
 
@@ -576,6 +698,200 @@ public final class SubstituteHook extends XposedModule {
                 return chain.proceed();
             }
         });
+    }
+
+    private void hookProviderSettingsClick(ClassLoader loader) throws ReflectiveOperationException {
+        Class<?> controllerClass = Class.forName(
+                "com.android.settings.applications.credentials.CredentialManagerPreferenceController",
+                false, loader);
+        Class<?> listenerInterface = Class.forName(
+                "com.android.settings.applications.credentials.CredentialManagerPreferenceController$CombiPreference$OnCombiPreferenceClickListener",
+                false, loader);
+        Class<?> combinedInfoClass = Class.forName(
+                "com.android.settings.applications.credentials.CombinedProviderInfo", false, loader);
+        Method launchSettings = findLaunchSettingsMethod(combinedInfoClass);
+        Method getUser = findMethodInHierarchy(controllerClass, "getUser");
+        Field contextField = findFieldInHierarchy(controllerClass, "mContext");
+        if (launchSettings == null || getUser == null || contextField == null) {
+            return;
+        }
+        launchSettings.setAccessible(true);
+        getUser.setAccessible(true);
+        contextField.setAccessible(true);
+
+        List<Class<?>> candidates = new ArrayList<>();
+        Collections.addAll(candidates, controllerClass.getDeclaredClasses());
+        for (int index = 1; index <= 8; index++) {
+            try {
+                Class<?> anon = Class.forName(controllerClass.getName() + "$" + index, false, loader);
+                if (!candidates.contains(anon)) {
+                    candidates.add(anon);
+                }
+            } catch (ClassNotFoundException ignored) {
+                break;
+            }
+        }
+
+        int hooked = 0;
+        for (Class<?> inner : candidates) {
+            if (!listenerInterface.isAssignableFrom(inner) || inner.isInterface()) {
+                continue;
+            }
+            Method onLeftSideClicked;
+            try {
+                onLeftSideClicked = inner.getDeclaredMethod("onLeftSideClicked");
+            } catch (NoSuchMethodException ignored) {
+                continue;
+            }
+            Field outerField = findFieldOfType(inner, controllerClass);
+            Field pkgField = findNamedOrTypedField(inner, "val$packageName", String.class);
+            Field actField = findNamedOrTypedField(inner, "val$settingsActivity", CharSequence.class);
+            if (outerField == null || pkgField == null || actField == null) {
+                continue;
+            }
+            onLeftSideClicked.setAccessible(true);
+            deoptimizeQuietly(onLeftSideClicked);
+            hook(onLeftSideClicked).intercept(chain -> {
+                Object listener = chain.getThisObject();
+                if (listener != null) {
+                    try {
+                        Object outer = outerField.get(listener);
+                        if (outer != null) {
+                            Object ctx = contextField.get(outer);
+                            CharSequence pkg = (CharSequence) pkgField.get(listener);
+                            CharSequence settingsAct = (CharSequence) actField.get(listener);
+                            int userId = (Integer) getUser.invoke(outer);
+                            if (ctx instanceof Context && !TextUtils.isEmpty(pkg)) {
+                                launchSettings.invoke(null, ctx, pkg, settingsAct, userId);
+                                return null;
+                            }
+                        }
+                    } catch (ReflectiveOperationException | RuntimeException ignored) {
+                        // Fall through to original behavior.
+                    }
+                }
+                return chain.proceed();
+            });
+            hooked++;
+        }
+        if (hooked == 0) {
+            throw new NoSuchMethodException("OnCombiPreferenceClickListener implementation not found");
+        }
+    }
+
+    private void hookCombiPreferenceSwitchFallback(ClassLoader loader) throws ReflectiveOperationException {
+        Class<?> combiClass = Class.forName(
+                "com.android.settings.applications.credentials.CredentialManagerPreferenceController$CombiPreference",
+                false, loader);
+        Class<?> holderClass = Class.forName("androidx.preference.PreferenceViewHolder", false, loader);
+        Method onBind = combiClass.getDeclaredMethod("onBindViewHolder", holderClass);
+        Field switchField = accessibleField(combiClass, "mSwitch");
+        Field checkedField = accessibleField(combiClass, "mChecked");
+        Field listenerField = accessibleField(combiClass, "mListener");
+        Field itemViewField = findFieldInHierarchy(holderClass, "itemView");
+        Class<?> idClass = Class.forName("com.android.settingslib.R$id", false, loader);
+        int switchWidgetId = accessibleField(idClass, "switchWidget").getInt(null);
+        Method updateDesc = null;
+        try {
+            updateDesc = combiClass.getDeclaredMethod("maybeUpdateContentDescription");
+            updateDesc.setAccessible(true);
+        } catch (NoSuchMethodException ignored) {
+        }
+        Method finalUpdateDesc = updateDesc;
+
+        onBind.setAccessible(true);
+        hook(onBind).intercept(chain -> {
+            Object result = chain.proceed();
+            Object pref = chain.getThisObject();
+            Object holder = chain.getArg(0);
+            if (pref == null || holder == null || itemViewField == null) {
+                return result;
+            }
+            try {
+                if (switchField.get(pref) != null) {
+                    return result;
+                }
+                Object itemViewObj = itemViewField.get(holder);
+                if (!(itemViewObj instanceof View)) {
+                    return result;
+                }
+                View itemView = (View) itemViewObj;
+                View candidate = itemView.findViewById(switchWidgetId);
+                if (candidate instanceof CompoundButton) {
+                    CompoundButton switchView = (CompoundButton) candidate;
+                    switchView.setChecked(checkedField.getBoolean(pref));
+                    Object listener = listenerField.get(pref);
+                    if (listener instanceof CompoundButton.OnCheckedChangeListener) {
+                        switchView.setOnCheckedChangeListener((CompoundButton.OnCheckedChangeListener) listener);
+                    }
+                    switchField.set(pref, switchView);
+                    if (finalUpdateDesc != null) {
+                        finalUpdateDesc.invoke(pref);
+                    }
+                }
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+                // Leave original binding untouched.
+            }
+            return result;
+        });
+    }
+
+    private static Method findLaunchSettingsMethod(Class<?> combinedInfoClass) {
+        for (Method method : combinedInfoClass.getDeclaredMethods()) {
+            if (!"launchSettingsActivityIntent".equals(method.getName())
+                    || !java.lang.reflect.Modifier.isStatic(method.getModifiers())) {
+                continue;
+            }
+            Class<?>[] params = method.getParameterTypes();
+            if (params.length == 4
+                    && params[0] == Context.class
+                    && params[1] == CharSequence.class
+                    && params[2] == CharSequence.class
+                    && params[3] == int.class) {
+                return method;
+            }
+        }
+        return null;
+    }
+
+    private static Field findFieldInHierarchy(Class<?> type, String name) {
+        Class<?> current = type;
+        while (current != null && current != Object.class) {
+            try {
+                Field field = current.getDeclaredField(name);
+                field.setAccessible(true);
+                return field;
+            } catch (NoSuchFieldException ignored) {
+                current = current.getSuperclass();
+            }
+        }
+        return null;
+    }
+
+    private static Field findFieldOfType(Class<?> owner, Class<?> fieldType) {
+        for (Field field : owner.getDeclaredFields()) {
+            if (field.getType() == fieldType) {
+                field.setAccessible(true);
+                return field;
+            }
+        }
+        return null;
+    }
+
+    private static Field findNamedOrTypedField(Class<?> owner, String preferredName, Class<?> fieldType) {
+        try {
+            Field exact = owner.getDeclaredField(preferredName);
+            exact.setAccessible(true);
+            return exact;
+        } catch (NoSuchFieldException ignored) {
+            for (Field field : owner.getDeclaredFields()) {
+                if (field.getType() == fieldType) {
+                    field.setAccessible(true);
+                    return field;
+                }
+            }
+            return null;
+        }
     }
 
     // ---------------------------------------------------------------------------------------

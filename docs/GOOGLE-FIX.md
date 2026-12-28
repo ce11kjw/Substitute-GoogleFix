@@ -16,7 +16,8 @@ HyperOS 国行系统上，第三方应用（Telegram 各客户端、国产/国�
 ## 功能
 
 - **通行密钥兼容模式（默认「全部应用」）**
-  - 「全部应用（兼容模式）」：任意断言了 Web origin 的应用，在 GMS 进程内都以本机 Chrome 的包名+签名身份交给 Google 密码管理工具，绕过 origin 白名单。覆盖全部 Telegram 客户端（官方、Nagram、NagramX、Cherrygram、AyuGram、Turkt、BGram 等）以及所有国产/国际使用 Credential Manager 断言 origin 的通行密钥应用。
+  - 「全部应用（兼容模式）」：通过 DexKit 在 GMS 基础 APK 中动态定位混淆后的 origin 允许列表解析器（稳定字符串 `privilegedAllowlist` / `apps` / `cert_fingerprint_sha256`），捕获调用方声明的 origin 后直接返回，从根源上移除 Google 密码管理工具的受信任浏览器白名单限制，不依赖混淆类名，也不需要伪装成 Chrome。覆盖全部 Telegram 客户端（官方、Nagram、NagramX、Cherrygram、AyuGram、Turkt、BGram 等）以及所有国产/国际使用 Credential Manager 断言 origin 的通行密钥应用。
+  - 若某版本 GMS 中 DexKit 无法唯一定位解析器，则自动降级到「以 Chrome 包名+签名身份重写 `CallingAppInfo`」的兜底方案；两条路径都受同一兼容模式策略控制。
   - 「仅 NagramX（严格模式）」：只放行精确包名 `fork.risin42.nagramx` 且签名证书 SHA-256 为 `1A:05:A2:30:...:4C:45:63` 的客户端，其余沿用 Google 默认策略。
   - 模式保存在 `Settings.Secure.substitute_passkey_compat_mode`（`all` / `strict`），Hook 每 2 秒刷新缓存。
 - **一键写入 Google 配置**
@@ -27,10 +28,10 @@ HyperOS 国行系统上，第三方应用（Telegram 各客户端、国产/国�
 - **一键恢复上一次配置**
   - 主界面在存在备份时显示「恢复上一次配置」，可还原 `credential_service_primary`、`credential_service`、`autofill_service`。
 - **内置 libxposed API 102 模块（随 APK 分发）**
-  - `system`（system_server）：Hook `RequestSession.mHybridService` → GMS `RemoteService`；Hook `IntentFactory.getOemOverrideComponentName` → GMS `CredentialChooserActivity`。
-  - `com.google.android.gms`：Hook `BeginCreateCredentialRequest.getCallingAppInfo` / `BeginGetCredentialRequest.getCallingAppInfo`，按兼容模式改写调用方身份；捕获异常回退，不崩溃。
+  - `system`（system_server）：Hook `RequestSession.mHybridService` → GMS `RemoteService`；Hook `IntentFactory.getOemOverrideComponentName` → GMS `CredentialChooserActivity`；Hook `CredentialProviderInfoFactory.getCredentialProviderServices`，若 HyperOS 把已启用的 GMS 提供者从列表里过滤掉则补回。
+  - `com.google.android.gms`：DexKit 动态 Hook origin 允许列表解析器（主路径）；Hook `BeginCreateCredentialRequest.getCallingAppInfo` / `BeginGetCredentialRequest.getCallingAppInfo` 作为兜底；捕获异常回退，不崩溃。
   - `com.miui.securitycenter` 与 `com.android.settings`：拦截把 `credential_service*` / `autofill_service` 写回小米的调用。
-  - `com.android.settings`：Hook `DefaultCombinedPreferenceController.getCombinedProviderInfos` 与 `DefaultCombinedPicker.setDefaultKey`，恢复第三方提供者显示与选择（Settings Hook 参考 KeyFill，Apache-2.0）。
+  - `com.android.settings`：Hook `DefaultCombinedPreferenceController.getCombinedProviderInfos`、`DefaultCombinedPicker.setDefaultKey`、`OnCombiPreferenceClickListener.onLeftSideClicked` 与 `CombiPreference.onBindViewHolder`，恢复第三方提供者显示、选择、详情跳转与开关绑定（Settings Hook 适配自 KeyFill，Apache-2.0）。
 - **主界面入口**：仅在小米/Redmi/POCO 且装有 GMS 的 Android 14+ 设备显示「Google 通行密钥修复（HyperOS）」分组。
 
 ## 安装步骤
@@ -58,8 +59,9 @@ HyperOS 国行系统上，第三方应用（Telegram 各客户端、国产/国�
 - 本机仅完成编译、打包与静态校验，**未实机验证**（当前会话没有连接设备）；若 HyperOS/GMS 更新改了内部方法，LSPosed 日志会显示 `hook unavailable`。
 - 「全部应用（兼容模式）」意味着任何声明 `CREDENTIAL_MANAGER_SET_ORIGIN` 的 App 都可以断言任意 origin 访问 Google 密码管理工具，这是为了兼容全部第三方通行密钥 App 而放宽的安全边界；不放心可切「仅 NagramX（严格模式）」。
 - 只覆盖 Android Credential Manager 路径（Android 14+ 标准通行密钥流程）；仍使用旧 FIDO2 API 的极老应用不在覆盖范围。
-- Settings 侧只 Hook 了提供者列表过滤与默认选择写入，未移植完整设置页开关/点击跳转逻辑；HyperOS 设置页 UI 可能仍有显示差异。
-- GMS 设置页「无通行密钥应用」的判定未单独 Hook，需实机确认是否随上述 Hook 一并消失。
+- GMS 的 DexKit 动态定位要求当前 GMS 版本中该解析器唯一匹配；匹配失败会自动降级为 Chrome 身份重写并在 LSPosed 日志给出提示。
+- GMS 设置页「无通行密钥应用」判定已通过 system_server 的 provider 列表补回逻辑做防御性处理，但未实机验证是否彻底消失。
+- 设备诊断日志里 `Fast local preload -> passkey=null` 是 HyperOS 限制普通 App 进程读取 `Settings.Secure` 中 `credential_service*` 所致；随后 root 通道的 `readSnapshot` 能正确读到 GMS 值，不影响功能。
 - Release APK 使用 debug 密钥签名；回滚：LSPosed 停用 Substitute 并重启，或在 Substitute 中「恢复上一次配置」。
 
 ## 致谢

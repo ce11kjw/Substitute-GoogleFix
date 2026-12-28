@@ -108,4 +108,7 @@ dependencies {
 
     // Compiled against the libxposed 102 module API; the framework provides it at runtime.
     compileOnly 'io.github.libxposed:api:102.0.0'
+
+    // Runtime dex scanning for GMS's obfuscated origin allowlist resolver
+    implementation 'org.luckypray:dexkit:2.3.1'
 }
