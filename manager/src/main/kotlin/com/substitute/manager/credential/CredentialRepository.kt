@@ -42,6 +42,10 @@ data class UnifiedAppCandidate(
         get() = passkeyProvider != null && passwordProvider != null
 }
 
+data class GoogleFixResult(
+    val hybridService: String?
+)
+
 data class AccessibilityServiceEntry(
     val provider: ServiceProviderInfo,
     val enabled: Boolean
@@ -116,6 +120,19 @@ object CredentialRepository {
     const val KEY_CREDENTIAL_SERVICE = "credential_service"
     const val KEY_CREDENTIAL_SERVICE_PRIMARY = "credential_service_primary"
     const val KEY_AUTOFILL_SERVICE = "autofill_service"
+
+    const val GOOGLE_PASSKEY_SERVICE =
+        "com.google.android.gms/com.google.android.gms.auth.api.credentials.credman.service.PasswordAndPasskeyService"
+    const val GOOGLE_HYBRID_SERVICE =
+        "com.google.android.gms/com.google.android.gms.auth.api.credentials.credman.service.RemoteService"
+    const val GOOGLE_AUTOFILL_SERVICE =
+        "com.google.android.gms/com.google.android.gms.autofill.service.AutofillService"
+
+    fun isGoogleHybridService(value: String?): Boolean =
+        value != null && value.contains("com.google.android.gms") && value.contains("RemoteService")
+
+    fun isXiaomiHybridService(value: String?): Boolean =
+        value != null && (value.contains("miui.passwords") || value.contains("com.miui"))
     const val KEY_ENABLED_ACCESSIBILITY_SERVICES = "enabled_accessibility_services"
     const val KEY_ACCESSIBILITY_ENABLED = "accessibility_enabled"
 
@@ -369,6 +386,58 @@ object CredentialRepository {
                 PrivilegeExecutor.putSecureSetting(KEY_AUTOFILL_SERVICE, provider.flatten, mode)
             }
         }
+
+    /**
+     * Writes Google Password Manager as the sole enabled + preferred Credential Manager provider.
+     * Also reads back the framework hybrid-service resource so the UI can tell whether the
+     * optional HyperOS LSPosed hooks are required to finish the job.
+     */
+    suspend fun applyGooglePasskeyFix(mode: PrivilegeMode): Result<GoogleFixResult> =
+        withContext(Dispatchers.IO) {
+            AppLogger.log(TAG, "applyGooglePasskeyFix -> $GOOGLE_PASSKEY_SERVICE")
+            val previousPrimary = PrivilegeExecutor.getSecureSetting(KEY_CREDENTIAL_SERVICE_PRIMARY, mode).getOrNull()
+            val previousEnabled = PrivilegeExecutor.getSecureSetting(KEY_CREDENTIAL_SERVICE, mode).getOrNull()
+
+            val r1 = PrivilegeExecutor.putSecureSetting(KEY_CREDENTIAL_SERVICE_PRIMARY, GOOGLE_PASSKEY_SERVICE, mode)
+            if (r1.isFailure) return@withContext Result.failure(r1.exceptionOrNull() ?: IllegalStateException("write primary failed"))
+
+            val r2 = PrivilegeExecutor.putSecureSetting(KEY_CREDENTIAL_SERVICE, GOOGLE_PASSKEY_SERVICE, mode)
+            if (r2.isFailure) {
+                restoreSetting(KEY_CREDENTIAL_SERVICE_PRIMARY, previousPrimary, mode)
+                return@withContext Result.failure(r2.exceptionOrNull() ?: IllegalStateException("write enabled failed"))
+            }
+
+            val primaryReadBack = PrivilegeExecutor.getSecureSetting(KEY_CREDENTIAL_SERVICE_PRIMARY, mode).getOrNull().orEmpty()
+            val enabledReadBack = PrivilegeExecutor.getSecureSetting(KEY_CREDENTIAL_SERVICE, mode).getOrNull().orEmpty()
+            if (!primaryReadBack.contains(GOOGLE_PASSKEY_SERVICE) || !enabledReadBack.contains(GOOGLE_PASSKEY_SERVICE)) {
+                restoreSetting(KEY_CREDENTIAL_SERVICE_PRIMARY, previousPrimary, mode)
+                restoreSetting(KEY_CREDENTIAL_SERVICE, previousEnabled, mode)
+                return@withContext Result.failure(IllegalStateException("read-back mismatch: $primaryReadBack / $enabledReadBack"))
+            }
+
+            val hybrid = readHybridService(mode)
+            AppLogger.log(TAG, "applyGooglePasskeyFix done; hybridService=$hybrid")
+            Result.success(GoogleFixResult(hybridService = hybrid))
+        }
+
+    suspend fun readHybridService(mode: PrivilegeMode): String? = withContext(Dispatchers.IO) {
+        PrivilegeExecutor.execCommand(
+            mode,
+            "cmd", "overlay", "lookup", "android",
+            "android:string/config_defaultCredentialManagerHybridService"
+        ).getOrNull()
+            ?.lineSequence()
+            ?.map { it.trim() }
+            ?.firstOrNull { it.isNotEmpty() && !it.startsWith("Error", ignoreCase = true) }
+    }
+
+    private suspend fun restoreSetting(key: String, value: String?, mode: PrivilegeMode) {
+        if (value.isNullOrBlank()) {
+            PrivilegeExecutor.deleteSecureSetting(key, mode)
+        } else {
+            PrivilegeExecutor.putSecureSetting(key, value, mode)
+        }
+    }
 
     suspend fun unifyToApp(candidate: UnifiedAppCandidate, mode: PrivilegeMode): Result<Unit> =
         withContext(Dispatchers.IO) {

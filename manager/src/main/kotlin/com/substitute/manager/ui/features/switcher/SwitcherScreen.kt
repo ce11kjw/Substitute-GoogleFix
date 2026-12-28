@@ -139,7 +139,8 @@ private enum class ActiveDialog {
     PASSWORD_PICKER,
     ACCESSIBILITY_MANAGER,
     UNIFY_PICKER,
-    CONFIRM_CLEAR_ALL
+    CONFIRM_CLEAR_ALL,
+    CONFIRM_GOOGLE_FIX
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -278,6 +279,17 @@ fun SwitcherScreen(
                 }
             }
 
+            item(key = "google_fix_group") {
+                GroupedCard {
+                    GroupedActionRow(
+                        icon = Icons.Rounded.Key,
+                        title = stringResource(R.string.google_fix_title),
+                        subtitle = stringResource(R.string.google_fix_subtitle),
+                        onClick = { requirePrivilegeOrOpen(ActiveDialog.CONFIRM_GOOGLE_FIX) }
+                    )
+                }
+            }
+
             item(key = "actions_group") {
                 GroupedCard {
                     GroupedActionRow(
@@ -388,6 +400,31 @@ fun SwitcherScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+
+        ActiveDialog.CONFIRM_GOOGLE_FIX -> {
+            SubstituteDialog(
+                onDismissRequest = { activeDialog = ActiveDialog.NONE },
+                title = stringResource(R.string.google_fix_title),
+                confirmText = stringResource(R.string.google_fix_apply),
+                onConfirm = {
+                    activeDialog = ActiveDialog.NONE
+                    viewModel.applyGooglePasskeyFix()
+                }
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.google_fix_dialog_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = stringResource(R.string.google_fix_dialog_hook_steps),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 

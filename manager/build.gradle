@@ -105,4 +105,7 @@ dependencies {
     implementation managerLibs.libsuCore
     implementation managerLibs.bundles.shizuku
     implementation managerLibs.capsule
+
+    // Compiled against the libxposed 102 module API; the framework provides it at runtime.
+    compileOnly 'io.github.libxposed:api:102.0.0'
 }

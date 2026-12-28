@@ -106,4 +106,12 @@
     <string name="accessibility_limitations_title">Note</string>
     <string name="accessibility_limitations_body">• This toggles the Android system Accessibility Service; some password managers also require enabling compatibility autofill in their own settings.\n• Only assists on non-standard login screens and still cannot autofill custom secure keyboards or apps that block accessibility (e.g., some banking or game apps).\n• A few apps may check accessibility status; you can turn it off here anytime if warned.</string>
     <string name="accessibility_open_system_settings">Open system accessibility settings</string>
+    <string name="google_fix_title">Google passkey fix (HyperOS)</string>
+    <string name="google_fix_subtitle">Write Google as sole provider and verify the hybrid service</string>
+    <string name="google_fix_dialog_body">Sets credential_service_primary and credential_service to Google Password Manager only. Passkeys stored in Xiaomi Password Manager stay there but will not be listed while Google is the only provider.</string>
+    <string name="google_fix_dialog_hook_steps">To finish on Xiaomi HyperOS: 1) enable Substitute in LSPosed; 2) check scopes: System Framework, Google Play services, Security Center; 3) reboot, then create or use a passkey in Telegram. The bundled hooks route the hybrid service and credential chooser to Google and let Telegram forks pass Google origin allowlist check.</string>
+    <string name="google_fix_apply">Apply</string>
+    <string name="google_fix_done">Google passkey provider written. Hybrid service: %1$s</string>
+    <string name="google_fix_done_needs_hook">Google provider written. HyperOS still reports hybrid resource %1$s; make sure Substitute is enabled in LSPosed (System Framework, Google Play services, Security Center) and reboot so the runtime hook routes it to Google RemoteService.</string>
+    <string name="google_fix_hybrid_unknown">unknown</string>
 </resources>

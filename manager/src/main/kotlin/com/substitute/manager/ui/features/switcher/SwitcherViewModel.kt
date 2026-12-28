@@ -182,6 +182,29 @@ class SwitcherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun applyGooglePasskeyFix() {
+        val context = getApplication<Application>()
+        launchWrite { mode ->
+            val result = CredentialRepository.applyGooglePasskeyFix(mode)
+            val hybrid = result.getOrNull()?.hybridService
+            val msg = when {
+                result.isFailure -> context.getString(
+                    R.string.operation_failed,
+                    result.exceptionOrNull()?.localizedMessage ?: ""
+                )
+                CredentialRepository.isXiaomiHybridService(hybrid) -> context.getString(
+                    R.string.google_fix_done_needs_hook,
+                    hybrid
+                )
+                else -> context.getString(
+                    R.string.google_fix_done,
+                    hybrid ?: context.getString(R.string.google_fix_hybrid_unknown)
+                )
+            }
+            result.map { Unit } to msg
+        }
+    }
+
     fun toggleAccessibilityService(entry: AccessibilityServiceEntry, enabled: Boolean) {
         val context = getApplication<Application>()
         launchWrite { mode ->

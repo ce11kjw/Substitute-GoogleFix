@@ -9,6 +9,9 @@
 -keep class rikka.shizuku.** { *; }
 -keep class moe.shizuku.** { *; }
 
+# Keep the optional LSPosed entry point referenced from META-INF/xposed/java_init.list
+-keep class com.substitute.manager.hook.** { *; }
+
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
 

@@ -106,4 +106,12 @@
     <string name="accessibility_limitations_title">说明</string>
     <string name="accessibility_limitations_body">• 此开关对应系统无障碍服务开关，部分密码管理器仍需在应用内同步开启兼容填充功能。\n• 仅对非标准登录页起辅助作用，遇到安全键盘或屏蔽无障碍的应用（如部分银行、游戏）仍无法自动填充。\n• 少数应用可能会检测无障碍状态，如遇风控提示可随时在此关闭。</string>
     <string name="accessibility_open_system_settings">打开系统无障碍设置</string>
+    <string name="google_fix_title">Google 通行密钥修复（HyperOS）</string>
+    <string name="google_fix_subtitle">写入 Google 为唯一提供者，并校验框架 hybrid 服务</string>
+    <string name="google_fix_dialog_body">将 credential_service_primary 与 credential_service 都设为 Google 密码管理工具（仅保留 Google）。小米密码管理中原有的通行密钥不会被删除，但在只保留 Google 提供者期间不会再被列出。</string>
+    <string name="google_fix_dialog_hook_steps">HyperOS 上还需完成：1）在 LSPosed 中启用 Substitute；2）勾选作用域：系统框架、Google Play 服务、手机管家；3）重启手机后到 Telegram 里创建/使用通行密钥。内置 Hook 会把跨设备 hybrid 服务与凭据选择器路由到 Google，并让 Telegram 第三方客户端通过 Google 的 origin 白名单校验。</string>
+    <string name="google_fix_apply">写入并校验</string>
+    <string name="google_fix_done">已写入 Google 通行密钥提供者。框架 hybrid 服务：%1$s</string>
+    <string name="google_fix_done_needs_hook">已写入 Google 提供者。HyperOS 的 hybrid 资源仍是 %1$s；请确认已在 LSPosed 启用 Substitute（系统框架、Google Play 服务、手机管家）并重启，让运行时 Hook 将其改走 Google RemoteService。</string>
+    <string name="google_fix_hybrid_unknown">未知</string>
 </resources>
